@@ -1,0 +1,39 @@
+spring:
+  application:
+    name: discovery-server
+  profiles:
+    default: dev
+
+server:
+  port: ${PORT:8761}
+
+eureka:
+  instance:
+    hostname: ${EUREKA_HOSTNAME:localhost}
+  client:
+    # The registry itself is not a client of another registry
+    register-with-eureka: false
+    fetch-registry: false
+    service-url:
+      defaultZone: http://${eureka.instance.hostname}:${server.port}/eureka/
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+eureka:
+  server:
+    # Faster feedback while developing locally
+    enable-self-preservation: false
+    eviction-interval-timer-in-ms: 5000
