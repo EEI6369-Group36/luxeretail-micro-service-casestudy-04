@@ -1,0 +1,134 @@
+# LuxeRetail - whole system on one machine (Stage 6)
+#
+#   docker compose up --build -d      build images and start everything
+#   docker compose ps                 status / health
+#   docker compose logs -f order-service
+#   docker compose down               stop (data kept in the volume)
+#   docker compose down -v            stop and delete the database data
+#
+# Only the API Gateway (8080) and the Eureka dashboard (8761) are published to the host.
+# The three business services are reachable only inside the Docker network,
+# exactly like the private services behind API Management on Azure.
+
+x-java-service: &java-service
+  restart: unless-stopped
+  mem_limit: 512m
+  environment: &java-env
+    SPRING_PROFILES_ACTIVE: prod,seed
+    EUREKA_URL: http://discovery-server:8761/eureka/
+    DB_USERNAME: ${POSTGRES_USER:-luxeretail}
+    DB_PASSWORD: ${POSTGRES_PASSWORD:-luxeretail_dev}
+
+services:
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-luxeretail}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-luxeretail_dev}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # creates productdb, inventorydb and orderdb on first start (database per service)
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-luxeretail}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  discovery-server:
+    build: ./discovery-server
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      EUREKA_HOSTNAME: discovery-server
+    ports:
+      - "8761:8761"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8761/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+  product-service:
+    <<: *java-service
+    build: ./product-service
+    environment:
+      <<: *java-env
+      DB_URL: jdbc:postgresql://postgres:5432/productdb
+    depends_on:
+      postgres:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  inventory-service:
+    <<: *java-service
+    build: ./inventory-service
+    environment:
+      <<: *java-env
+      DB_URL: jdbc:postgresql://postgres:5432/inventorydb
+    depends_on:
+      postgres:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  order-service:
+    <<: *java-service
+    build: ./order-service
+    environment:
+      <<: *java-env
+      DB_URL: jdbc:postgresql://postgres:5432/orderdb
+    depends_on:
+      postgres:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+
+  api-gateway:
+    build: ./api-gateway
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      EUREKA_URL: http://discovery-server:8761/eureka/
+    ports:
+      - "8080:8080"
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+      product-service:
+        condition: service_healthy
+      inventory-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+volumes:
+  pgdata:
