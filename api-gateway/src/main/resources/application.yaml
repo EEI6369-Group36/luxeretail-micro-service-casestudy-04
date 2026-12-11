@@ -1,0 +1,58 @@
+spring:
+  application:
+    name: api-gateway
+  profiles:
+    default: dev
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 2000      # ms
+            response-timeout: 5s
+          routes:
+            # Catalogue - public, read and admin writes
+            - id: product-service
+              uri: lb://product-service
+              predicates:
+                - Path=/api/products/**
+
+            # Stock - only GET is public. Reservation endpoints are internal
+            # (called by Order Service directly), so the gateway does not route them.
+            - id: inventory-read
+              uri: lb://inventory-service
+              predicates:
+                - Path=/api/inventory/**
+                - Method=GET
+
+            # Checkout and order status
+            - id: order-service
+              uri: lb://order-service
+              predicates:
+                - Path=/api/orders/**
+
+server:
+  port: ${PORT:8080}
+
+gateway:
+  rate-limit:
+    # Flash-sale protection: max checkout requests per client per second
+    orders-per-second: ${ORDERS_PER_SECOND:5}
+
+eureka:
+  client:
+    enabled: ${EUREKA_ENABLED:true}
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka/}
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
