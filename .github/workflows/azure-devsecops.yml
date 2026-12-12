@@ -1,0 +1,183 @@
+# LuxeRetail DevSecOps pipeline (EEI6369 Case Study 4)
+#
+#   1. quality : Maven build + unit tests + SonarQube Cloud quality gate
+#   2. image   : Docker build -> Trivy scan -> push to Azure Container Registry
+#   3. deploy  : new Container Apps revision, then a smoke test
+#
+# Each stage runs only if the one before it passed.
+# Login to Azure uses OIDC: GitHub holds no Azure password or client secret.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, SONAR_ORG, SONAR_PROJECT_KEY
+# Repository secret:
+#   SONAR_TOKEN
+
+name: Azure DevSecOps
+
+on:
+  push:
+    branches: [dev, azure-deploy]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azure-devsecops-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ACR_NAME: luxeretail
+  ACR_LOGIN_SERVER: luxeretail.azurecr.io
+  RESOURCE_GROUP: EEI6369
+
+jobs:
+  quality:
+    name: Build, test and code scan
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # Sonar needs history to find "new code"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Maven build and unit tests (with coverage)
+        run: |
+          for s in discovery-server api-gateway product-service inventory-service order-service; do
+            echo "::group::$s"
+            mvn -B -f "$s/pom.xml" \
+              org.jacoco:jacoco-maven-plugin:0.8.13:prepare-agent \
+              verify \
+              org.jacoco:jacoco-maven-plugin:0.8.13:report
+            echo "::endgroup::"
+          done
+
+      # SonarQube Cloud's free plan analyses the main branch and pull requests only.
+      # Set the project's main branch to "dev" in SonarQube Cloud.
+      - name: SonarQube scan and quality gate
+        if: >-
+          env.SONAR_TOKEN != '' && (github.event_name == 'pull_request' ||
+          github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_HOST_URL: https://sonarcloud.io
+        with:
+          args: >
+            -Dsonar.organization=${{ vars.SONAR_ORG }}
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.sources=api-gateway/src/main,product-service/src/main,inventory-service/src/main,order-service/src/main,discovery-server/src/main
+            -Dsonar.tests=api-gateway/src/test,product-service/src/test,inventory-service/src/test,order-service/src/test,discovery-server/src/test
+            -Dsonar.java.binaries=api-gateway/target/classes,product-service/target/classes,inventory-service/target/classes,order-service/target/classes,discovery-server/target/classes
+            -Dsonar.coverage.jacoco.xmlReportPaths=api-gateway/target/site/jacoco/jacoco.xml,product-service/target/site/jacoco/jacoco.xml,inventory-service/target/site/jacoco/jacoco.xml,order-service/target/site/jacoco/jacoco.xml,discovery-server/target/site/jacoco/jacoco.xml
+            -Dsonar.qualitygate.wait=true
+
+      - name: Warn that the quality gate did not run
+        if: env.SONAR_TOKEN == ''
+        run: echo "::warning title=Quality gate skipped::SONAR_TOKEN is not set, so no SonarQube analysis ran."
+
+  image:
+    name: Image (${{ matrix.service }})
+    needs: quality
+    # Pull requests are tested only; they never get Azure access.
+    if: github.event_name != 'pull_request' && vars.AZURE_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # required for OIDC login
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [api-gateway, product-service, inventory-service, order-service]
+    env:
+      IMAGE: luxeretail.azurecr.io/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build Docker image
+        run: docker build -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" "${{ matrix.service }}"
+        env:
+          DOCKER_BUILDKIT: '1'
+
+      - name: Trivy report (HIGH and CRITICAL, informational)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: '0'
+
+      - name: Trivy gate (fail on fixable CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: '1'
+
+      - name: Log in to Azure (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Push approved image to ACR
+        run: |
+          az acr login --name "$ACR_NAME"
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+
+  deploy:
+    name: Deploy to Container Apps
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Log in to Azure (OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Single-revision mode: the old revision keeps serving until the new one is ready,
+      # so a broken image does not take the service down.
+      - name: Roll out new revisions
+        run: |
+          az config set extension.use_dynamic_install=yes_without_prompt
+          for pair in ca-product:product-service ca-inventory:inventory-service \
+                      ca-order:order-service ca-api-gateway:api-gateway; do
+            app="${pair%%:*}"; repo="${pair##*:}"
+            if az containerapp show -n "$app" -g "$RESOURCE_GROUP" -o none 2>/dev/null; then
+              az containerapp update -n "$app" -g "$RESOURCE_GROUP" \
+                --image "$ACR_LOGIN_SERVER/$repo:${{ github.sha }}" -o none
+              echo "Updated $app"
+            else
+              echo "::notice::$app does not exist yet (deploy infra/02-apps.json first)."
+            fi
+          done
+
+      - name: Smoke test through the gateway
+        run: |
+          fqdn=$(az containerapp show -n ca-api-gateway -g "$RESOURCE_GROUP" \
+            --query properties.configuration.ingress.fqdn -o tsv 2>/dev/null || true)
+          if [ -z "$fqdn" ]; then
+            echo "::notice::Gateway not deployed yet; smoke test skipped."
+            exit 0
+          fi
+          # Retries allow for cold starts after scale-to-zero.
+          curl --fail --silent --show-error --retry 20 --retry-delay 15 --retry-all-errors \
+            --max-time 60 "https://$fqdn/api/products" | head -c 500

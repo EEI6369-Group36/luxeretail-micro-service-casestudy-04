@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "pipelinePrincipalId": {
+      "type": "string",
+      "metadata": { "description": "Object ID of the enterprise application (service principal) used by GitHub Actions" }
+    },
+    "acrName": { "type": "string", "defaultValue": "luxeretail" }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceGroup().id, parameters('pipelinePrincipalId'), 'Contributor')]",
+      "properties": {
+        "principalId": "[parameters('pipelinePrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.ContainerRegistry/registries/{0}', parameters('acrName'))]",
+      "name": "[guid(resourceGroup().id, parameters('pipelinePrincipalId'), 'AcrPush')]",
+      "properties": {
+        "principalId": "[parameters('pipelinePrincipalId')]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '8311e382-0749-4cb8-b61a-304f252e45ec')]"
+      }
+    }
+  ]
+}

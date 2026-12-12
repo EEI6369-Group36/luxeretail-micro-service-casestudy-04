@@ -11,23 +11,25 @@ spring:
             connect-timeout: 2000      # ms
             response-timeout: 5s
           routes:
+            # Each uri defaults to Eureka (lb://) for local runs. On Azure Container Apps,
+            # set *_SERVICE_URL to the internal app address, e.g. http://ca-product
             # Catalogue - public, read and admin writes
             - id: product-service
-              uri: lb://product-service
+              uri: ${PRODUCT_SERVICE_URL:lb://product-service}
               predicates:
                 - Path=/api/products/**
 
             # Stock - only GET is public. Reservation endpoints are internal
             # (called by Order Service directly), so the gateway does not route them.
             - id: inventory-read
-              uri: lb://inventory-service
+              uri: ${INVENTORY_SERVICE_URL:lb://inventory-service}
               predicates:
                 - Path=/api/inventory/**
                 - Method=GET
 
             # Checkout and order status
             - id: order-service
-              uri: lb://order-service
+              uri: ${ORDER_SERVICE_URL:lb://order-service}
               predicates:
                 - Path=/api/orders/**
 
