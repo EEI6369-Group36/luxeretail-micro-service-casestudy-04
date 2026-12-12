@@ -56,3 +56,27 @@ management:
     health:
       probes:
         enabled: true
+
+
+
+---
+# Azure Container Apps: the platform's built-in DNS replaces Eureka.
+spring:
+  config:
+    activate:
+      on-profile: azure
+  cloud:
+    discovery:
+      client:
+        simple:
+          instances:
+            product-service:
+              - uri: http://product-service:80
+            inventory-service:
+              - uri: http://inventory-service:80
+            order-service:
+              - uri: http://order-service:80
+
+eureka:
+  client:
+    enabled: false
