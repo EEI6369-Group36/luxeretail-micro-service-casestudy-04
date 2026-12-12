@@ -68,7 +68,7 @@
       "identity": {
         "type": "UserAssigned",
         "userAssignedIdentities": {
-          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps'))]": {}
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
         }
       },
       "properties": {
@@ -212,7 +212,7 @@
       "identity": {
         "type": "UserAssigned",
         "userAssignedIdentities": {
-          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps'))]": {}
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
         }
       },
       "properties": {
@@ -356,7 +356,7 @@
       "identity": {
         "type": "UserAssigned",
         "userAssignedIdentities": {
-          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps'))]": {}
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
         }
       },
       "properties": {
@@ -508,7 +508,7 @@
       "identity": {
         "type": "UserAssigned",
         "userAssignedIdentities": {
-          "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps'))]": {}
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
         }
       },
       "properties": {
