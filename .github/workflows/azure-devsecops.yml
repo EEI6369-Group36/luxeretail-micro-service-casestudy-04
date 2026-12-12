@@ -16,9 +16,9 @@ name: Azure DevSecOps
 
 on:
   push:
-    branches: [dev, azure-deploy]
+    branches: [main]
   pull_request:
-    branches: [dev, main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
