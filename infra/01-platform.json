@@ -1,0 +1,332 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "type": "string",
+      "metadata": {
+        "description": "Region for new resources (same as the database)"
+      },
+      "defaultValue": "canadacentral"
+    },
+    "acrName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing container registry"
+      },
+      "defaultValue": "luxeretail"
+    },
+    "postgresServerName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing PostgreSQL flexible server"
+      },
+      "defaultValue": "luxeretail-db"
+    },
+    "dbUsername": {
+      "type": "string",
+      "metadata": {
+        "description": "PostgreSQL administrator login"
+      },
+      "defaultValue": "user"
+    },
+    "dbPassword": {
+      "type": "securestring",
+      "metadata": {
+        "description": "PostgreSQL administrator password. Stored only in Key Vault."
+      }
+    },
+    "budgetEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Email that receives budget alerts"
+      }
+    },
+    "budgetAmount": {
+      "type": "int",
+      "metadata": {
+        "description": "Monthly budget in the billing currency"
+      },
+      "defaultValue": 20
+    },
+    "budgetStartDate": {
+      "type": "string",
+      "metadata": {
+        "description": "First day of the current month"
+      },
+      "defaultValue": "2026-12-01"
+    }
+  },
+  "variables": {
+    "kvName": "[format('kv-luxe-{0}', uniqueString(resourceGroup().id))]",
+    "sbName": "[format('sb-luxeretail-{0}', uniqueString(resourceGroup().id))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces",
+      "apiVersion": "2022-10-01",
+      "name": "log-luxeretail",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "properties": {
+        "sku": {
+          "name": "PerGB2018"
+        },
+        "retentionInDays": 30,
+        "workspaceCapping": {
+          "dailyQuotaGb": 1
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/components",
+      "apiVersion": "2020-02-02",
+      "name": "appi-luxeretail",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "kind": "web",
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-luxeretail')]"
+      ],
+      "properties": {
+        "Application_Type": "web",
+        "WorkspaceResourceId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-luxeretail')]"
+      }
+    },
+    {
+      "type": "Microsoft.App/managedEnvironments",
+      "apiVersion": "2024-03-01",
+      "name": "cae-luxeretail",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-luxeretail')]"
+      ],
+      "properties": {
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces','log-luxeretail'), '2022-10-01').customerId]",
+            "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces','log-luxeretail'), '2022-10-01').primarySharedKey]"
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "id-luxeretail-apps",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults",
+      "apiVersion": "2023-07-01",
+      "name": "[variables('kvName')]",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "properties": {
+        "tenantId": "[subscription().tenantId]",
+        "sku": {
+          "family": "A",
+          "name": "standard"
+        },
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 7
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/db-username', variables('kvName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('kvName'))]"
+      ],
+      "properties": {
+        "value": "[parameters('dbUsername')]"
+      }
+    },
+    {
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[format('{0}/db-password', variables('kvName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults', variables('kvName'))]"
+      ],
+      "properties": {
+        "value": "[parameters('dbPassword')]"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.ContainerRegistry/registries/{0}', parameters('acrName'))]",
+      "name": "[guid(resourceGroup().id, parameters('acrName'), '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-luxeretail-apps')]"
+      ],
+      "properties": {
+        "principalType": "ServicePrincipal",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps'), '2023-01-31').principalId]",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "scope": "[format('Microsoft.KeyVault/vaults/{0}', variables('kvName'))]",
+      "name": "[guid(resourceGroup().id, variables('kvName'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-luxeretail-apps')]",
+        "[resourceId('Microsoft.KeyVault/vaults', variables('kvName'))]"
+      ],
+      "properties": {
+        "principalType": "ServicePrincipal",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps'), '2023-01-31').principalId]",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]"
+      }
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces",
+      "apiVersion": "2021-11-01",
+      "name": "[variables('sbName')]",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "sku": {
+        "name": "Basic",
+        "tier": "Basic"
+      }
+    },
+    {
+      "type": "Microsoft.ServiceBus/namespaces/queues",
+      "apiVersion": "2021-11-01",
+      "name": "[format('{0}/order-events', variables('sbName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.ServiceBus/namespaces', variables('sbName'))]"
+      ],
+      "properties": {}
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+      "apiVersion": "2022-12-01",
+      "name": "[format('{0}/productdb', parameters('postgresServerName'))]",
+      "properties": {
+        "charset": "UTF8",
+        "collation": "en_US.utf8"
+      }
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+      "apiVersion": "2022-12-01",
+      "name": "[format('{0}/inventorydb', parameters('postgresServerName'))]",
+      "properties": {
+        "charset": "UTF8",
+        "collation": "en_US.utf8"
+      }
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+      "apiVersion": "2022-12-01",
+      "name": "[format('{0}/orderdb', parameters('postgresServerName'))]",
+      "properties": {
+        "charset": "UTF8",
+        "collation": "en_US.utf8"
+      }
+    },
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules",
+      "apiVersion": "2022-12-01",
+      "name": "[format('{0}/AllowAllAzureServicesAndResourcesWithinAzureIps', parameters('postgresServerName'))]",
+      "properties": {
+        "startIpAddress": "0.0.0.0",
+        "endIpAddress": "0.0.0.0"
+      }
+    },
+    {
+      "type": "Microsoft.Consumption/budgets",
+      "apiVersion": "2023-05-01",
+      "name": "budget-luxeretail",
+      "properties": {
+        "category": "Cost",
+        "amount": "[parameters('budgetAmount')]",
+        "timeGrain": "Monthly",
+        "timePeriod": {
+          "startDate": "[parameters('budgetStartDate')]",
+          "endDate": "2027-12-31"
+        },
+        "notifications": {
+          "actual50": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 50,
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('budgetEmail')]"
+            ]
+          },
+          "actual80": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 80,
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('budgetEmail')]"
+            ]
+          },
+          "actual100": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": 100,
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('budgetEmail')]"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "keyVaultName": {
+      "type": "string",
+      "value": "[variables('kvName')]"
+    }
+  }
+}

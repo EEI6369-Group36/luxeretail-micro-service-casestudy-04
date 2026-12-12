@@ -1,0 +1,631 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "location": {
+      "type": "string",
+      "metadata": {
+        "description": "Same region as the environment"
+      },
+      "defaultValue": "canadacentral"
+    },
+    "acrName": {
+      "type": "string",
+      "metadata": {
+        "description": ""
+      },
+      "defaultValue": "luxeretail"
+    },
+    "postgresServerName": {
+      "type": "string",
+      "metadata": {
+        "description": ""
+      },
+      "defaultValue": "luxeretail-db"
+    },
+    "imageTag": {
+      "type": "string",
+      "metadata": {
+        "description": "Image tag pushed by the pipeline"
+      },
+      "defaultValue": "latest"
+    },
+    "minReplicas": {
+      "type": "int",
+      "metadata": {
+        "description": "0 = scale to zero off-peak. Set 1 before a sale or demo to avoid cold starts."
+      },
+      "defaultValue": 0
+    },
+    "maxReplicasEdge": {
+      "type": "int",
+      "metadata": {
+        "description": "Max replicas: gateway and product"
+      },
+      "defaultValue": 3
+    },
+    "maxReplicasCheckout": {
+      "type": "int",
+      "metadata": {
+        "description": "Max replicas: inventory and order"
+      },
+      "defaultValue": 5
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "ca-product",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-luxeretail')]",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": false,
+            "targetPort": 8081,
+            "transport": "auto",
+            "allowInsecure": true
+          },
+          "registries": [
+            {
+              "server": "[format('{0}.azurecr.io', parameters('acrName'))]",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]"
+            }
+          ],
+          "secrets": [
+            {
+              "name": "db-username",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]",
+              "keyVaultUrl": "[format('https://{0}{1}/secrets/db-username', format('kv-luxe-{0}', uniqueString(resourceGroup().id)), environment().suffixes.keyvaultDns)]"
+            },
+            {
+              "name": "db-password",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]",
+              "keyVaultUrl": "[format('https://{0}{1}/secrets/db-password', format('kv-luxe-{0}', uniqueString(resourceGroup().id)), environment().suffixes.keyvaultDns)]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "product-service",
+              "image": "[format('{0}.azurecr.io/product-service:{1}', parameters('acrName'), parameters('imageTag'))]",
+              "resources": {
+                "cpu": 1,
+                "memory": "2Gi"
+              },
+              "env": [
+                {
+                  "name": "EUREKA_ENABLED",
+                  "value": "false"
+                },
+                {
+                  "name": "JAVA_TOOL_OPTIONS",
+                  "value": "-javaagent:/app/ai-agent.jar"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "value": "[reference(resourceId('Microsoft.Insights/components','appi-luxeretail'), '2020-02-02').ConnectionString]"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_ROLE_NAME",
+                  "value": "product-service"
+                },
+                {
+                  "name": "SPRING_PROFILES_ACTIVE",
+                  "value": "prod,seed"
+                },
+                {
+                  "name": "DB_URL",
+                  "value": "[format('jdbc:postgresql://{0}.postgres.database.azure.com:5432/productdb?sslmode=require', parameters('postgresServerName'))]"
+                },
+                {
+                  "name": "DB_USERNAME",
+                  "secretRef": "db-username"
+                },
+                {
+                  "name": "DB_PASSWORD",
+                  "secretRef": "db-password"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8081
+                  },
+                  "initialDelaySeconds": 30,
+                  "periodSeconds": 10,
+                  "failureThreshold": 10,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8081
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 30,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/actuator/health/readiness",
+                    "port": 8081
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 10,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[parameters('minReplicas')]",
+            "maxReplicas": "[parameters('maxReplicasEdge')]",
+            "rules": [
+              {
+                "name": "http-concurrency",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "ca-inventory",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-luxeretail')]",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": false,
+            "targetPort": 8082,
+            "transport": "auto",
+            "allowInsecure": true
+          },
+          "registries": [
+            {
+              "server": "[format('{0}.azurecr.io', parameters('acrName'))]",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]"
+            }
+          ],
+          "secrets": [
+            {
+              "name": "db-username",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]",
+              "keyVaultUrl": "[format('https://{0}{1}/secrets/db-username', format('kv-luxe-{0}', uniqueString(resourceGroup().id)), environment().suffixes.keyvaultDns)]"
+            },
+            {
+              "name": "db-password",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]",
+              "keyVaultUrl": "[format('https://{0}{1}/secrets/db-password', format('kv-luxe-{0}', uniqueString(resourceGroup().id)), environment().suffixes.keyvaultDns)]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "inventory-service",
+              "image": "[format('{0}.azurecr.io/inventory-service:{1}', parameters('acrName'), parameters('imageTag'))]",
+              "resources": {
+                "cpu": 1,
+                "memory": "2Gi"
+              },
+              "env": [
+                {
+                  "name": "EUREKA_ENABLED",
+                  "value": "false"
+                },
+                {
+                  "name": "JAVA_TOOL_OPTIONS",
+                  "value": "-javaagent:/app/ai-agent.jar"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "value": "[reference(resourceId('Microsoft.Insights/components','appi-luxeretail'), '2020-02-02').ConnectionString]"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_ROLE_NAME",
+                  "value": "inventory-service"
+                },
+                {
+                  "name": "SPRING_PROFILES_ACTIVE",
+                  "value": "prod,seed"
+                },
+                {
+                  "name": "DB_URL",
+                  "value": "[format('jdbc:postgresql://{0}.postgres.database.azure.com:5432/inventorydb?sslmode=require', parameters('postgresServerName'))]"
+                },
+                {
+                  "name": "DB_USERNAME",
+                  "secretRef": "db-username"
+                },
+                {
+                  "name": "DB_PASSWORD",
+                  "secretRef": "db-password"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8082
+                  },
+                  "initialDelaySeconds": 30,
+                  "periodSeconds": 10,
+                  "failureThreshold": 10,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8082
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 30,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/actuator/health/readiness",
+                    "port": 8082
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 10,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[parameters('minReplicas')]",
+            "maxReplicas": "[parameters('maxReplicasCheckout')]",
+            "rules": [
+              {
+                "name": "http-concurrency",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "30"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "ca-order",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-luxeretail')]",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": false,
+            "targetPort": 8083,
+            "transport": "auto",
+            "allowInsecure": true
+          },
+          "registries": [
+            {
+              "server": "[format('{0}.azurecr.io', parameters('acrName'))]",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]"
+            }
+          ],
+          "secrets": [
+            {
+              "name": "db-username",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]",
+              "keyVaultUrl": "[format('https://{0}{1}/secrets/db-username', format('kv-luxe-{0}', uniqueString(resourceGroup().id)), environment().suffixes.keyvaultDns)]"
+            },
+            {
+              "name": "db-password",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]",
+              "keyVaultUrl": "[format('https://{0}{1}/secrets/db-password', format('kv-luxe-{0}', uniqueString(resourceGroup().id)), environment().suffixes.keyvaultDns)]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "order-service",
+              "image": "[format('{0}.azurecr.io/order-service:{1}', parameters('acrName'), parameters('imageTag'))]",
+              "resources": {
+                "cpu": 1,
+                "memory": "2Gi"
+              },
+              "env": [
+                {
+                  "name": "EUREKA_ENABLED",
+                  "value": "false"
+                },
+                {
+                  "name": "JAVA_TOOL_OPTIONS",
+                  "value": "-javaagent:/app/ai-agent.jar"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "value": "[reference(resourceId('Microsoft.Insights/components','appi-luxeretail'), '2020-02-02').ConnectionString]"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_ROLE_NAME",
+                  "value": "order-service"
+                },
+                {
+                  "name": "SPRING_PROFILES_ACTIVE",
+                  "value": "prod"
+                },
+                {
+                  "name": "DB_URL",
+                  "value": "[format('jdbc:postgresql://{0}.postgres.database.azure.com:5432/orderdb?sslmode=require', parameters('postgresServerName'))]"
+                },
+                {
+                  "name": "DB_USERNAME",
+                  "secretRef": "db-username"
+                },
+                {
+                  "name": "DB_PASSWORD",
+                  "secretRef": "db-password"
+                },
+                {
+                  "name": "PRODUCT_SERVICE_URL",
+                  "value": "http://ca-product"
+                },
+                {
+                  "name": "INVENTORY_SERVICE_URL",
+                  "value": "http://ca-inventory"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8083
+                  },
+                  "initialDelaySeconds": 30,
+                  "periodSeconds": 10,
+                  "failureThreshold": 10,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8083
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 30,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/actuator/health/readiness",
+                    "port": 8083
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 10,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[parameters('minReplicas')]",
+            "maxReplicas": "[parameters('maxReplicasCheckout')]",
+            "rules": [
+              {
+                "name": "http-concurrency",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "20"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "ca-api-gateway",
+      "location": "[parameters('location')]",
+      "tags": {
+        "Project": "LuxeRetail",
+        "Course": "EEI6369",
+        "Environment": "Student",
+        "Owner": "Group36",
+        "Purpose": "MiniProject"
+      },
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-luxeretail')]",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "registries": [
+            {
+              "server": "[format('{0}.azurecr.io', parameters('acrName'))]",
+              "identity": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities','id-luxeretail-apps')]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "api-gateway",
+              "image": "[format('{0}.azurecr.io/api-gateway:{1}', parameters('acrName'), parameters('imageTag'))]",
+              "resources": {
+                "cpu": 1,
+                "memory": "2Gi"
+              },
+              "env": [
+                {
+                  "name": "EUREKA_ENABLED",
+                  "value": "false"
+                },
+                {
+                  "name": "JAVA_TOOL_OPTIONS",
+                  "value": "-javaagent:/app/ai-agent.jar"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "value": "[reference(resourceId('Microsoft.Insights/components','appi-luxeretail'), '2020-02-02').ConnectionString]"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_ROLE_NAME",
+                  "value": "api-gateway"
+                },
+                {
+                  "name": "PRODUCT_SERVICE_URL",
+                  "value": "http://ca-product"
+                },
+                {
+                  "name": "INVENTORY_SERVICE_URL",
+                  "value": "http://ca-inventory"
+                },
+                {
+                  "name": "ORDER_SERVICE_URL",
+                  "value": "http://ca-order"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8080
+                  },
+                  "initialDelaySeconds": 30,
+                  "periodSeconds": 10,
+                  "failureThreshold": 10,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/actuator/health/liveness",
+                    "port": 8080
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 30,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/actuator/health/readiness",
+                    "port": 8080
+                  },
+                  "initialDelaySeconds": 0,
+                  "periodSeconds": 10,
+                  "failureThreshold": 3,
+                  "timeoutSeconds": 5
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[parameters('minReplicas')]",
+            "maxReplicas": "[parameters('maxReplicasEdge')]",
+            "rules": [
+              {
+                "name": "http-concurrency",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "gatewayUrl": {
+      "type": "string",
+      "value": "[format('https://{0}', reference('ca-api-gateway').configuration.ingress.fqdn)]"
+    }
+  }
+}
