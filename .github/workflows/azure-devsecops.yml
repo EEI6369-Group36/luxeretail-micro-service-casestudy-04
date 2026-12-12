@@ -61,8 +61,12 @@ jobs:
             echo "::endgroup::"
           done
 
+      # SonarQube Cloud's free plan analyses the main branch and pull requests only.
+      # Set the project's main branch to "dev" in SonarQube Cloud.
       - name: SonarQube scan and quality gate
-        if: env.SONAR_TOKEN != ''
+        if: >-
+          env.SONAR_TOKEN != '' && (github.event_name == 'pull_request' ||
+          github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_HOST_URL: https://sonarcloud.io
