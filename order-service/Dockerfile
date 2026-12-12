@@ -15,6 +15,9 @@ WORKDIR /app
 # Security: run as a non-root user
 RUN addgroup -S app && adduser -S app -G app
 COPY --from=build /app/target/*.jar app.jar
+# Application Insights Java agent (checksum-pinned). Inactive unless Azure sets
+# JAVA_TOOL_OPTIONS=-javaagent:/app/ai-agent.jar, so local runs are unaffected.
+ADD --checksum=sha256:93a70c8f5d364c7e777f6c4d1b235dba91aef8448bd3fa94359f1d7f3e2eb0ec --chmod=644 https://github.com/microsoft/ApplicationInsights-Java/releases/download/3.7.10/applicationinsights-agent-3.7.10.jar /app/ai-agent.jar
 USER app
 
 EXPOSE 8083
