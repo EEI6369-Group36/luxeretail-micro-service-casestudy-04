@@ -1,17 +1,3 @@
-# LuxeRetail DevSecOps pipeline (EEI6369 Case Study 4)
-#
-#   1. quality : Maven build + unit tests + SonarQube Cloud quality gate
-#   2. image   : Docker build -> Trivy scan -> push to Azure Container Registry
-#   3. deploy  : new Container Apps revision, then a smoke test
-#
-# Each stage runs only if the one before it passed.
-# Login to Azure uses OIDC: GitHub holds no Azure password or client secret.
-#
-# Repository variables (Settings > Secrets and variables > Actions > Variables):
-#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, SONAR_ORG, SONAR_PROJECT_KEY
-# Repository secret:
-#   SONAR_TOKEN
-
 name: Azure DevSecOps
 
 on:
